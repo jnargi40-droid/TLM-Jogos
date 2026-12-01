@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TLM — Jogos</title><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="brand">TLM <span>— Jogos</span></div><div class="sub">SESSÕES OCULTAS · MULTIPLAYER</div></header>
+<main>
+<section id="home" class="panel">
+  <div class="eyebrow">UMA MESA. VÁRIOS JOGADORES.</div>
+  <h1>Entre no jogo.</h1>
+  <p class="muted">Crie uma sala ou entre usando o código compartilhado pelo anfitrião. Não é necessário cadastro.</p>
+  <label>Seu nome<input id="name" maxlength="18" placeholder="Como quer aparecer?"></label>
+  <div class="actions">
+    <button class="primary" id="create">Criar sala</button>
+    <div class="joinline"><input id="code" maxlength="5" placeholder="CÓDIGO"><button id="join">Entrar</button></div>
+  </div>
+  <p class="tiny">Ao entrar, cada jogador vê somente as próprias cartas.</p>
+</section>
+<section id="lobby" class="panel hidden">
+  <div class="eyebrow">SALA MULTIPLAYER</div><h1 id="roomTitle">Sala</h1>
+  <div class="codebox"><span>CÓDIGO DA SALA</span><strong id="roomCode">-----</strong><button id="copy">Copiar</button></div>
+  <div class="mode" id="modeLabel"></div>
+  <h3>Participantes</h3><div id="players" class="players"></div>
+  <p id="lobbyMessage" class="muted">Aguardando...</p>
+  <button id="start" class="primary hidden">Iniciar partida</button>
+  <button id="leave" class="quiet">Sair da sala</button>
+</section>
+<section id="game" class="panel hidden">
+  <div class="gamehead"><div><div class="eyebrow" id="gameMode">PARTIDA</div><h1 id="gameTitle">Mesa</h1></div><div class="score hidden" id="score"></div></div>
+  <div id="status" class="status">Aguardando jogadas...</div>
+  <div id="vira" class="vira hidden"></div>
+  <div id="table" class="table"></div>
+  <div class="playerstrip"><span>SUA MÃO</span><span id="turnLabel"></span></div>
+  <div id="hand" class="hand"></div>
+  <div class="controls" id="controls"></div>
+  <div id="notice" class="notice"></div>
+</section>
+</main>
+<footer>THE LAST MERCY <span>·</span> SESSÕES OCULTAS</footer>
+<script src="/socket.io/socket.io.js"></script><script src="app.js"></script>
+</body></html>
