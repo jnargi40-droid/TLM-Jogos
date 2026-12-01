@@ -6,9 +6,9 @@ let room = null;
 let hand = [];
 
 function show(id) {
-  ["home","lobby","game"].forEach(x =>
-    $(x).classList.toggle("hidden", x !== id)
-  );
+  ["home", "lobby", "game"].forEach(x => {
+    $(x).classList.toggle("hidden", x !== id);
+  });
 }
 
 function name() {
@@ -29,7 +29,7 @@ function createRoomMenu() {
 
   const mode = choice === "2" ? "truco" : "classic";
 
-  socket.emit("room:create", {name:name(), mode}, res => {
+  socket.emit("room:create", { name: name(), mode }, res => {
     if (res?.error) alert(res.error);
     else show("lobby");
   });
@@ -39,8 +39,8 @@ $("create").onclick = createRoomMenu;
 
 $("join").onclick = () => {
   socket.emit("room:join", {
-    name:name(),
-    code:$("code").value.trim().toUpperCase()
+    name: name(),
+    code: $("code").value.trim().toUpperCase()
   }, res => {
     if (res?.error) alert(res.error);
     else show("lobby");
@@ -48,8 +48,10 @@ $("join").onclick = () => {
 };
 
 $("code").addEventListener("input", e => {
-  e.target.value = e.target.value.toUpperCase()
-    .replace(/[^A-Z0-9]/g,"").slice(0,5);
+  e.target.value = e.target.value
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 5);
 });
 
 $("copy").onclick = () => {
@@ -79,7 +81,10 @@ socket.on("room:update", data => {
     }</div>`
   ).join("");
 
-  $("start").classList.toggle("hidden", socket.id !== data.hostId);
+  $("start").classList.toggle(
+    "hidden",
+    socket.id !== data.hostId || data.started
+  );
 
   $("start").disabled =
     data.mode === "truco"
@@ -107,10 +112,12 @@ socket.on("notice", notice);
 
 socket.on("truco:pending", data => {
   const accept = confirm(`Foi pedido ${data.level}! Aceitar?`);
-  socket.emit("truco:respond", {accept});
+  socket.emit("truco:respond", { accept });
 });
 
 function renderGame() {
+  if (!room) return;
+
   show("game");
 
   $("gameMode").textContent =
@@ -121,10 +128,18 @@ function renderGame() {
 
   $("status").textContent = room.message || "Partida em andamento.";
 
-  $("score").classList.toggle("hidden", room.mode !== "truco");
+  const score = $("score");
 
-  $("score").textContent =
-    `DUPLA A ${room.teamPoints[0]} × ${room.teamPoints[1]} DUPLA B`;
+  if (room.mode === "truco") {
+    score.classList.remove("hidden");
+    score.textContent =
+      `DUPLA A ${room.teamPoints[0]} × ${room.teamPoints[1]} DUPLA B`;
+  } else {
+    score.classList.remove("hidden");
+    score.textContent = room.players.map(p =>
+      `${p.name}: ${room.trickWins?.[p.id] || 0}`
+    ).join("  |  ");
+  }
 
   $("vira").classList.toggle("hidden", room.mode !== "truco");
 
@@ -133,50 +148,68 @@ function renderGame() {
   }
 
   $("table").innerHTML = (room.tableCards || []).map(x =>
-    `<div class="played">${cardHTML(x.card)}<div>${esc(x.name)}</div></div>`
-  ).join("") || '<span class="muted">As cartas jogadas aparecerão aqui.</span>';
+    `<div class="played">
+      ${cardHTML(x.card)}
+      <div>${esc(x.name)}</div>
+    </div>`
+  ).join("") ||
+    '<span class="muted">As cartas jogadas aparecerão aqui.</span>';
 
   $("turnLabel").textContent =
-    room.turn === socket.id ? "SUA VEZ" :
-    room.started ? "AGUARDANDO JOGADOR" : "PARTIDA ENCERRADA";
+    !room.started
+      ? "PARTIDA ENCERRADA"
+      : room.turn === socket.id
+        ? "SUA VEZ"
+        : "AGUARDANDO JOGADOR";
 
   const controls = $("controls");
   controls.innerHTML = "";
 
-  if (room.mode === "truco") {
+  if (room.mode === "truco" && room.started) {
     addButton(
       controls,
       "Pedir truco",
       () => socket.emit("truco:raise"),
-      room.turn !== socket.id || !room.started
+      room.turn !== socket.id
     );
   }
 
-  if (!room.started && socket.id === room.hostId &&
-      !(room.mode === "truco" && room.teamPoints.some(x => x >= 12))) {
-    addButton(
-      controls,
-      room.mode === "truco" ? "Nova mão" : "Nova partida",
-      () => socket.emit("game:next")
-    );
+  if (!room.started && socket.id === room.hostId) {
+    const gameFinished =
+      room.mode === "truco" &&
+      room.teamPoints.some(x => x >= 12);
+
+    if (!gameFinished) {
+      addButton(
+        controls,
+        room.mode === "truco" ? "Nova mão" : "Nova partida",
+        () => socket.emit("game:next")
+      );
+    }
   }
 
   renderHand();
 }
 
 function renderHand() {
+  if (!$("hand")) return;
+
   $("hand").innerHTML = hand.map(c =>
     `<div data-card="${c.id}">${cardHTML(c)}</div>`
   ).join("");
 
   $("hand").querySelectorAll("[data-card]").forEach(el => {
     el.onclick = () => {
-      if (room?.turn !== socket.id) {
+      if (!room || !room.started) return;
+
+      if (room.turn !== socket.id) {
         notice("Aguarde sua vez.");
         return;
       }
 
-      socket.emit("game:play", {cardId:el.dataset.card});
+      socket.emit("game:play", {
+        cardId: el.dataset.card
+      });
     };
   });
 }
@@ -184,11 +217,13 @@ function renderHand() {
 function cardHTML(c) {
   const red = c.suit === "♥" || c.suit === "♦";
 
-  return `<div class="card ${red ? "red" : ""}">
-    <div class="corner">${c.rank}<br>${c.suit}</div>
-    <div class="big">${c.suit}</div>
-    <div class="corner bottom">${c.rank}<br>${c.suit}</div>
-  </div>`;
+  return `
+    <div class="card ${red ? "red" : ""}">
+      <div class="corner">${c.rank}<br>${c.suit}</div>
+      <div class="big">${c.suit}</div>
+      <div class="corner bottom">${c.rank}<br>${c.suit}</div>
+    </div>
+  `;
 }
 
 function addButton(parent, label, fn, disabled = false) {
@@ -201,10 +236,10 @@ function addButton(parent, label, fn, disabled = false) {
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({
-    "&":"&amp;",
-    "<":"&lt;",
-    ">":"&gt;",
-    '"':"&quot;",
-    "'":"&#39;"
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
   }[c]));
 }
