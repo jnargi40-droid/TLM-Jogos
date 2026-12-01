@@ -6,7 +6,9 @@ const crypto = require("crypto");
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
-app.use(express.static("public"));
+app.get("/", (req, res) => res.sendFile(__dirname + "/index.html"));
+app.get("/style.css", (req, res) => res.sendFile(__dirname + "/style.css"));
+app.get("/app.js", (req, res) => res.sendFile(__dirname + "/app.js"));;
 
 const rooms = new Map();
 const suits = ["♠", "♥", "♦", "♣"];
