@@ -1,75 +1,210 @@
+
 const socket = io();
 const $ = id => document.getElementById(id);
-let room = null, hand = [], pendingRaise = false;
-function show(id){["home","lobby","game"].forEach(x=>$(x).classList.toggle("hidden",x!==id))}
-function name(){return $("name").value.trim() || "Jogador"}
-function notice(t){$("notice").textContent=t||""; $("lobbyMessage").textContent=t||""}
-function request(event,data){return new Promise(resolve=>socket.emit(event,data,resolve))}
-$("create").onclick=async()=>{
-  const mode = "free"; // Sala livre de baralho; truco pode ser selecionado no seletor da sala abaixo.
-  createRoomMenu();
-};
-function createRoomMenu(){
-  $("notice").textContent="";
-  const choice=prompt("Digite 1 para Baralho livre ou 2 para Truco:");
-  const mode=choice==="2"?"truco":"free";
-  socket.emit("room:create",{name:name(),mode},res=>res?.error?alert(res.error):show("lobby"));
+
+let room = null;
+let hand = [];
+
+function show(id) {
+  ["home","lobby","game"].forEach(x =>
+    $(x).classList.toggle("hidden", x !== id)
+  );
 }
-$("join").onclick=()=>socket.emit("room:join",{name:name(),code:$("code").value.trim()},res=>{if(res?.error)alert(res.error);else show("lobby")});
-$("code").addEventListener("input",e=>e.target.value=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,5));
-$("copy").onclick=()=>navigator.clipboard?.writeText(room?.code||"");
-$("leave").onclick=()=>location.reload();
-$("start").onclick=()=>socket.emit("game:start");
-socket.on("room:update",data=>{
-  room=data;
-  $("roomCode").textContent=data.code;
-  $("roomTitle").textContent=`Sala ${data.code}`;
-  $("modeLabel").textContent=data.mode==="truco"?"TRUCO · 4 JOGADORES":"BARALHO LIVRE · ATÉ 8 JOGADORES";
-  $("players").innerHTML=data.players.map((p,i)=>`<div class="player">${esc(p.name)}${p.id===data.hostId?" <small>ANFITRIÃO</small>":""}${!p.connected?" <small>DESCONECTADO</small>":""}</div>`).join("");
-  $("start").classList.toggle("hidden",socket.id!==data.hostId);
-  $("start").disabled=data.mode==="truco"?data.players.length!==4:data.players.length<2;
-  $("lobbyMessage").textContent=data.mode==="truco"?"O truco começa com 4 jogadores.":"A mesa livre aceita de 2 a 8 jogadores.";
-  if(data.started || $("game").classList.contains("hidden")===false) renderGame();
-  else show("lobby");
+
+function name() {
+  return $("name").value.trim() || "Jogador";
+}
+
+function notice(t) {
+  $("notice").textContent = t || "";
+  $("lobbyMessage").textContent = t || "";
+}
+
+function createRoomMenu() {
+  const choice = prompt(
+    "Escolha o modo:\n1 - Cartas Clássico\n2 - Truco"
+  );
+
+  if (choice !== "1" && choice !== "2") return;
+
+  const mode = choice === "2" ? "truco" : "classic";
+
+  socket.emit("room:create", {name:name(), mode}, res => {
+    if (res?.error) alert(res.error);
+    else show("lobby");
+  });
+}
+
+$("create").onclick = createRoomMenu;
+
+$("join").onclick = () => {
+  socket.emit("room:join", {
+    name:name(),
+    code:$("code").value.trim().toUpperCase()
+  }, res => {
+    if (res?.error) alert(res.error);
+    else show("lobby");
+  });
+};
+
+$("code").addEventListener("input", e => {
+  e.target.value = e.target.value.toUpperCase()
+    .replace(/[^A-Z0-9]/g,"").slice(0,5);
 });
-socket.on("private:hand",cards=>{hand=cards;renderHand()});
-socket.on("notice",notice);
-socket.on("truco:pending",data=>{
-  pendingRaise=true;
-  const accept=confirm(`Foi pedido ${data.level}! Aceitar?`);
-  socket.emit("truco:respond",{accept});
-  pendingRaise=false;
-});
-function renderGame(){
-  show("game");
-  $("gameMode").textContent=room.mode==="truco"?"TRUCO":"BARALHO LIVRE";
-  $("gameTitle").textContent=room.mode==="truco"?"Mesa de Truco":"Mesa de Baralho";
-  $("status").textContent=room.message||"Partida em andamento.";
-  $("score").classList.toggle("hidden",room.mode!=="truco");
-  $("score").textContent=`DUPLA A ${room.teamPoints[0]} × ${room.teamPoints[1]} DUPLA B`;
-  $("vira").classList.toggle("hidden",room.mode!=="truco");
-  if(room.mode==="truco" && room.vira) $("vira").innerHTML=`VIRA: ${cardHTML(room.vira)}`;
-  $("table").innerHTML=(room.tableCards||[]).map(x=>`<div class="played">${cardHTML(x.card)}<div>${esc(x.name)}</div></div>`).join("")||'<span class="muted">As cartas jogadas aparecerão aqui.</span>';
-  const me=room.players.find(p=>p.id===socket.id);
-  $("turnLabel").textContent=room.mode==="truco"?(room.turn===socket.id?"SUA VEZ":"AGUARDANDO JOGADOR"):"";
-  const controls=$("controls");controls.innerHTML="";
-  if(room.mode==="free"){
-    addButton(controls,"Comprar carta",()=>socket.emit("game:draw"));
-    if(socket.id===room.hostId)addButton(controls,"Recolher mesa",()=>socket.emit("game:clear"));
-  }else{
-    addButton(controls,"Pedir truco",()=>socket.emit("truco:raise"),room.turn!==socket.id || !room.started);
+
+$("copy").onclick = () => {
+  navigator.clipboard?.writeText(room?.code || "");
+};
+
+$("leave").onclick = () => location.reload();
+
+$("start").onclick = () => socket.emit("game:start");
+
+socket.on("room:update", data => {
+  room = data;
+
+  $("roomCode").textContent = data.code;
+  $("roomTitle").textContent = `Sala ${data.code}`;
+
+  $("modeLabel").textContent =
+    data.mode === "truco"
+      ? "TRUCO · 4 JOGADORES"
+      : "CARTAS CLÁSSICO · 2 A 4 JOGADORES";
+
+  $("players").innerHTML = data.players.map(p =>
+    `<div class="player">${esc(p.name)}${
+      p.id === data.hostId ? " <small>ANFITRIÃO</small>" : ""
+    }${
+      !p.connected ? " <small>DESCONECTADO</small>" : ""
+    }</div>`
+  ).join("");
+
+  $("start").classList.toggle("hidden", socket.id !== data.hostId);
+
+  $("start").disabled =
+    data.mode === "truco"
+      ? data.players.length !== 4
+      : data.players.length < 2 || data.players.length > 4;
+
+  $("lobbyMessage").textContent =
+    data.mode === "truco"
+      ? "O Truco começa com 4 jogadores."
+      : "O Cartas Clássico aceita de 2 a 4 jogadores.";
+
+  if (data.started || !$("game").classList.contains("hidden")) {
+    renderGame();
+  } else {
+    show("lobby");
   }
-  if(!room.started && socket.id===room.hostId && !room.teamPoints.some(x=>x>=12))addButton(controls,"Nova mão",()=>socket.emit("game:next"));
-  if(room.mode==="truco" && room.teamPoints.some(x=>x>=12)) $("status").textContent=room.message;
+});
+
+socket.on("private:hand", cards => {
+  hand = cards || [];
+  renderHand();
+});
+
+socket.on("notice", notice);
+
+socket.on("truco:pending", data => {
+  const accept = confirm(`Foi pedido ${data.level}! Aceitar?`);
+  socket.emit("truco:respond", {accept});
+});
+
+function renderGame() {
+  show("game");
+
+  $("gameMode").textContent =
+    room.mode === "truco" ? "TRUCO" : "CARTAS CLÁSSICO";
+
+  $("gameTitle").textContent =
+    room.mode === "truco" ? "Mesa de Truco" : "Mesa de Cartas";
+
+  $("status").textContent = room.message || "Partida em andamento.";
+
+  $("score").classList.toggle("hidden", room.mode !== "truco");
+
+  $("score").textContent =
+    `DUPLA A ${room.teamPoints[0]} × ${room.teamPoints[1]} DUPLA B`;
+
+  $("vira").classList.toggle("hidden", room.mode !== "truco");
+
+  if (room.mode === "truco" && room.vira) {
+    $("vira").innerHTML = `VIRA: ${cardHTML(room.vira)}`;
+  }
+
+  $("table").innerHTML = (room.tableCards || []).map(x =>
+    `<div class="played">${cardHTML(x.card)}<div>${esc(x.name)}</div></div>`
+  ).join("") || '<span class="muted">As cartas jogadas aparecerão aqui.</span>';
+
+  $("turnLabel").textContent =
+    room.turn === socket.id ? "SUA VEZ" :
+    room.started ? "AGUARDANDO JOGADOR" : "PARTIDA ENCERRADA";
+
+  const controls = $("controls");
+  controls.innerHTML = "";
+
+  if (room.mode === "truco") {
+    addButton(
+      controls,
+      "Pedir truco",
+      () => socket.emit("truco:raise"),
+      room.turn !== socket.id || !room.started
+    );
+  }
+
+  if (!room.started && socket.id === room.hostId &&
+      !(room.mode === "truco" && room.teamPoints.some(x => x >= 12))) {
+    addButton(
+      controls,
+      room.mode === "truco" ? "Nova mão" : "Nova partida",
+      () => socket.emit("game:next")
+    );
+  }
+
   renderHand();
 }
-function renderHand(){
-  $("hand").innerHTML=hand.map(c=>`<div data-card="${c.id}">${cardHTML(c)}</div>`).join("");
-  $("hand").querySelectorAll("[data-card]").forEach(el=>el.onclick=()=>socket.emit("game:play",{cardId:el.dataset.card}));
+
+function renderHand() {
+  $("hand").innerHTML = hand.map(c =>
+    `<div data-card="${c.id}">${cardHTML(c)}</div>`
+  ).join("");
+
+  $("hand").querySelectorAll("[data-card]").forEach(el => {
+    el.onclick = () => {
+      if (room?.turn !== socket.id) {
+        notice("Aguarde sua vez.");
+        return;
+      }
+
+      socket.emit("game:play", {cardId:el.dataset.card});
+    };
+  });
 }
-function cardHTML(c){
-  const red=c.suit==="♥"||c.suit==="♦";
-  return `<div class="card ${red?"red":""}"><div class="corner">${c.rank}<br>${c.suit}</div><div class="big">${c.suit}</div><div class="corner bottom">${c.rank}<br>${c.suit}</div></div>`;
+
+function cardHTML(c) {
+  const red = c.suit === "♥" || c.suit === "♦";
+
+  return `<div class="card ${red ? "red" : ""}">
+    <div class="corner">${c.rank}<br>${c.suit}</div>
+    <div class="big">${c.suit}</div>
+    <div class="corner bottom">${c.rank}<br>${c.suit}</div>
+  </div>`;
 }
-function addButton(parent,label,fn,disabled=false){const b=document.createElement("button");b.textContent=label;b.disabled=disabled;b.onclick=fn;parent.appendChild(b)}
-function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+
+function addButton(parent, label, fn, disabled = false) {
+  const b = document.createElement("button");
+  b.textContent = label;
+  b.disabled = disabled;
+  b.onclick = fn;
+  parent.appendChild(b);
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&":"&amp;",
+    "<":"&lt;",
+    ">":"&gt;",
+    '"':"&quot;",
+    "'":"&#39;"
+  }[c]));
+}
