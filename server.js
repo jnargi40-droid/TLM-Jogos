@@ -122,6 +122,19 @@ function player(room, id) {
   return room.players.find(p => p.id === id);
 }
 
+// Impede que o mesmo jogador entre em várias salas.
+function alreadyInRoom(socket) {
+  const room = getRoom(socket);
+
+  if (room && player(room, socket.id)) {
+    return true;
+  }
+
+  // Limpa referência antiga caso a sala não exista mais.
+  socket.data.roomCode = null;
+  return false;
+}
+
 function nextPlayer(room, id) {
   const index = room.players.findIndex(p => p.id === id);
 
@@ -188,7 +201,19 @@ function dealTruco(room) {
   room.tableCards = [];
   room.trickWins = [0, 0];
   room.trickResults = [];
-  room.turn = room.players[0].id;
+
+  // Escolhe quem será a mão desta partida.
+  const mano =
+    room.players.find(p => p.seat === room.manoSeat) ||
+    room.players[0];
+
+  room.trickLeaderId = mano.id;
+  room.manoTeam = teamOf(mano.seat);
+  room.turn = mano.id;
+
+  // Na próxima mão, o jogador seguinte será a mão.
+  room.manoSeat = (mano.seat + 1) % 4;
+
   room.started = true;
   room.handNumber++;
   room.trucoLevel = 1;
@@ -284,33 +309,45 @@ function endTrucoHand(room, winnerTeam, message, points) {
   }
 }
 
-function getTrucoWinner(results) {
+function getTrucoWinner(results, manoTeam) {
+  const [first, second, third] = results;
+
   if (results.length < 2) return null;
 
-  const first = results[0];
-  const second = results[1];
-
-  if (first !== null && second === null) return first;
-  if (first === null && second !== null) return second;
-
+  // Primeira e segunda rodadas vencidas pela mesma dupla.
   if (first !== null && second !== null && first === second) {
     return first;
   }
 
-  if (results.length < 3) return null;
+  // Primeira rodada vencida e segunda empatada.
+  if (first !== null && second === null) {
+    return first;
+  }
 
-  const third = results[2];
+  // Primeira empatada e segunda vencida.
+  if (first === null && second !== null) {
+    return second;
+  }
 
-  if (third !== null) return third;
+  // Primeira e segunda vencidas por duplas diferentes.
+  if (first !== null && second !== null && first !== second) {
+    if (results.length < 3) return null;
+    return third === null ? first : third;
+  }
 
-  if (first !== null) return first;
-  if (second !== null) return second;
+  // Primeira e segunda empatadas: a terceira decide.
+  if (first === null && second === null) {
+    if (results.length < 3) return null;
+    return third === null ? manoTeam : third;
+  }
 
   return null;
 }
 
 function finishTrucoTrick(room) {
   if (room.currentTrick.length !== 4) return;
+
+  const leaderId = room.trickLeaderId;
 
   const ranked = room.currentTrick.map(x => ({
     ...x,
@@ -321,12 +358,14 @@ function finishTrucoTrick(room) {
   const winners = ranked.filter(x => x.strength === max);
 
   let winningTeam = null;
+  let winningPlayerId = null;
 
   if (winners.length === 1) {
     const winningPlayer = player(room, winners[0].playerId);
 
     if (winningPlayer) {
       winningTeam = teamOf(winningPlayer.seat);
+      winningPlayerId = winningPlayer.id;
       room.trickWins[winningTeam]++;
       room.message = `${winners[0].name} venceu a rodada.`;
     }
@@ -335,10 +374,17 @@ function finishTrucoTrick(room) {
   }
 
   room.trickResults.push(winningTeam);
+
+  // A mão original não muda quando o líder da rodada muda.
+  const manoTeam = room.manoTeam;
+
+  const handWinner = getTrucoWinner(
+    room.trickResults,
+    manoTeam
+  );
+
   room.currentTrick = [];
   room.tableCards = [];
-
-  const handWinner = getTrucoWinner(room.trickResults);
 
   if (handWinner !== null) {
     endTrucoHand(
@@ -360,21 +406,10 @@ function finishTrucoTrick(room) {
     return;
   }
 
-  const lastWinner = winningTeam === null
-    ? null
-    : room.currentTrickWinner;
-
-  if (lastWinner !== null) {
-    const winningPlayer = room.players.find(
-      p => teamOf(p.seat) === lastWinner
-    );
-
-    if (winningPlayer) {
-      room.turn = winningPlayer.id;
-    }
-  } else {
-    room.turn = room.players[0].id;
-  }
+  // O vencedor da rodada começa a próxima.
+  // Se houve empate, quem começou a rodada anterior continua.
+  room.trickLeaderId = winningPlayerId || leaderId;
+  room.turn = room.trickLeaderId;
 
   room.message += " Próxima rodada.";
 }
@@ -396,6 +431,10 @@ function joinRoom(socket, room, name) {
 io.on("connection", socket => {
 
   socket.on("room:create", ({ name, mode } = {}, cb) => {
+    if (alreadyInRoom(socket)) {
+      return cb?.({ error: "Você já está em uma sala." });
+    }
+
     if (!["classic", "truco"].includes(mode)) {
       return cb?.({ error: "Modo inválido." });
     }
@@ -418,6 +457,9 @@ io.on("connection", socket => {
       tableCards: [],
       trickWins: mode === "truco" ? [0, 0] : {},
       trickResults: [],
+      trickLeaderId: null,
+      manoTeam: null,
+      manoSeat: 0,
       teamPoints: [0, 0],
       handNumber: 0,
       trucoLevel: 1,
@@ -435,6 +477,10 @@ io.on("connection", socket => {
   });
 
   socket.on("room:join", ({ code, name } = {}, cb) => {
+    if (alreadyInRoom(socket)) {
+      return cb?.({ error: "Você já está em uma sala." });
+    }
+
     const room = rooms.get(String(code || "").toUpperCase());
 
     if (!room) {
@@ -478,7 +524,10 @@ io.on("connection", socket => {
     if (!room || !room.started) return;
 
     if (room.pendingRaise) {
-      return socket.emit("notice", "Aguarde a resposta do pedido de Truco.");
+      return socket.emit(
+        "notice",
+        "Aguarde a resposta do pedido de Truco."
+      );
     }
 
     if (room.turn !== socket.id) {
@@ -536,6 +585,10 @@ io.on("connection", socket => {
         if (next) room.turn = next.id;
       }
     } else {
+      if (room.currentTrick.length === 0) {
+        room.trickLeaderId = socket.id;
+      }
+
       room.currentTrick.push(played);
       room.tableCards = [...room.currentTrick];
 
@@ -556,15 +609,24 @@ io.on("connection", socket => {
     if (!room || room.mode !== "truco" || !room.started) return;
 
     if (room.pendingRaise) {
-      return socket.emit("notice", "Já existe um pedido de Truco pendente.");
+      return socket.emit(
+        "notice",
+        "Já existe um pedido de Truco pendente."
+      );
     }
 
     if (room.turn !== socket.id) {
-      return socket.emit("notice", "Só pode pedir Truco na sua vez.");
+      return socket.emit(
+        "notice",
+        "Só pode pedir Truco na sua vez."
+      );
     }
 
     if (room.trucoLevel >= 12) {
-      return socket.emit("notice", "O Truco já está no valor máximo.");
+      return socket.emit(
+        "notice",
+        "O Truco já está no valor máximo."
+      );
     }
 
     const caller = player(room, socket.id);
@@ -612,6 +674,8 @@ io.on("connection", socket => {
       );
     }
 
+    if (typeof accept !== "boolean") return;
+
     if (accept) {
       room.pendingRaise = false;
       room.message = "Truco aceito!";
@@ -645,7 +709,10 @@ io.on("connection", socket => {
     }
 
     if (!canStart(room)) {
-      return socket.emit("notice", "Não há jogadores suficientes para iniciar.");
+      return socket.emit(
+        "notice",
+        "Não há jogadores suficientes para iniciar."
+      );
     }
 
     deal(room);
@@ -700,3 +767,4 @@ const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
   console.log(`TLM — Jogos disponível na porta ${PORT}`);
 });
+    
