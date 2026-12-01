@@ -1,3 +1,5 @@
+JavaScript
+
 const express = require("express");
 const http = require("http");
 const { Server } = require("socket.io");
@@ -256,7 +258,6 @@ function advanceClassicTurn(room, fromId) {
   while (next && attempts < room.players.length) {
     const hand = room.hands[next.id] || [];
 
-    // Se não tem cartas e o CAVA acabou, pula esse jogador.
     if (hand.length === 0 && room.cava.length === 0) {
       room.trickExpected--;
       fromId = next.id;
@@ -269,7 +270,11 @@ function advanceClassicTurn(room, fromId) {
     return;
   }
 
-  room.turn = null;
+  if (room.currentTrick.length >= room.trickExpected) {
+    finishClassicTrick(room);
+  } else {
+    room.turn = null;
+  }
 }
 
 function drawClassicCard(room, socket) {
@@ -845,10 +850,12 @@ io.on("connection", socket => {
     }
 
     room.teamPoints = [0, 0];
+    room.handNumber = 0;
     room.manoSeat = 0;
     room.teamsAssigned = false;
-    room.handNumber = 0;
     room.matchFinished = false;
+    room.trickWins = room.mode === "truco" ? [0, 0] : {};
+    room.trickResults = [];
 
     deal(room);
     emitRoom(room);
@@ -856,9 +863,48 @@ io.on("connection", socket => {
 
   socket.on("disconnect", () => {
     const room = getRoom(socket);
-    if (!room) return;
+          if (!room) return;
 
-    const leavingPlayer = player(room, socket.id);
-    if (!leavingPlayer) return;
+    const leaving = player(room, socket.id);
 
-    room.players = room.players.
+    if (leaving) {
+      room.players = room.players.filter(p => p.id !== socket.id);
+
+      if (room.players.length === 0) {
+        rooms.delete(room.code);
+        return;
+      }
+
+      if (room.hostId === socket.id) {
+        room.hostId = room.players[0].id;
+      }
+
+      if (room.mode === "truco") {
+        room.teamsAssigned = false;
+      }
+
+      room.started = false;
+      room.matchFinished = false;
+      room.message = `${leaving.name} saiu. Aguardando nova partida.`;
+
+      room.players.forEach((p, i) => {
+        p.seat = i;
+      });
+
+      room.hands = {};
+      room.cava = [];
+      room.currentTrick = [];
+      room.tableCards = [];
+      room.turn = null;
+      room.pendingRaise = false;
+
+      emitRoom(room);
+    }
+    });
+});
+
+const PORT = process.env.PORT || 3000;
+
+server.listen(PORT, () => {
+  console.log(`TLM — Jogos disponível na porta ${PORT}`);
+});
