@@ -96,10 +96,12 @@ function publicRoom(room) {
     tableCards: room.tableCards,
     currentTrick: room.currentTrick,
     trickWins: room.trickWins,
+    trickResults: room.trickResults,
     teamPoints: room.teamPoints,
     handNumber: room.handNumber,
     trucoLevel: room.trucoLevel,
     trucoCaller: room.trucoCaller,
+    pendingRaise: room.pendingRaise,
     vira: room.vira
   };
 }
@@ -122,6 +124,9 @@ function player(room, id) {
 
 function nextPlayer(room, id) {
   const index = room.players.findIndex(p => p.id === id);
+
+  if (index < 0 || room.players.length === 0) return null;
+
   return room.players[(index + 1) % room.players.length];
 }
 
@@ -130,8 +135,14 @@ function teamOf(seat) {
 }
 
 function canStart(room) {
-  if (room.mode === "truco") return room.players.length === 4;
-  return room.players.length >= 2 && room.players.length <= 4;
+  if (room.mode === "truco") {
+    return room.players.length === 4 &&
+      room.players.every(p => p.connected);
+  }
+
+  return room.players.length >= 2 &&
+    room.players.length <= 4 &&
+    room.players.every(p => p.connected);
 }
 
 function dealClassic(room) {
@@ -160,6 +171,7 @@ function dealClassic(room) {
   room.handNumber++;
   room.message = "Partida iniciada. Boa sorte!";
   room.vira = null;
+  room.pendingRaise = false;
 }
 
 function dealTruco(room) {
@@ -175,12 +187,14 @@ function dealTruco(room) {
   room.currentTrick = [];
   room.tableCards = [];
   room.trickWins = [0, 0];
+  room.trickResults = [];
   room.turn = room.players[0].id;
   room.started = true;
   room.handNumber++;
   room.trucoLevel = 1;
   room.trucoCaller = null;
   room.pendingRaise = false;
+  room.raisePreviousLevel = 1;
   room.message = "Cartas distribuídas. Boa partida!";
 }
 
@@ -239,10 +253,10 @@ function trucoCardStrength(card, vira) {
 
   if (card.rank === next) {
     const order = {
-      "♦": 4,
-      "♠": 3,
-      "♥": 2,
-      "♣": 1
+      "♣": 4,
+      "♥": 3,
+      "♠": 2,
+      "♦": 1
     };
 
     return 100 + order[card.suit];
@@ -251,8 +265,10 @@ function trucoCardStrength(card, vira) {
   return trucoRanks.indexOf(card.rank);
 }
 
-function endTrucoHand(room, winnerTeam, message) {
-  room.teamPoints[winnerTeam] += room.trucoLevel;
+function endTrucoHand(room, winnerTeam, message, points) {
+  room.teamPoints[winnerTeam] +=
+    points === undefined ? room.trucoLevel : points;
+
   room.message = message;
   room.started = false;
   room.hands = {};
@@ -264,8 +280,33 @@ function endTrucoHand(room, winnerTeam, message) {
   room.trucoCaller = null;
 
   if (room.teamPoints[winnerTeam] >= 12) {
-    room.message += ` ${winnerTeam === 0 ? "Dupla A" : "Dupla B"} venceu a partida!`;
+    room.message += ` Dupla ${winnerTeam === 0 ? "A" : "B"} venceu a partida!`;
   }
+}
+
+function getTrucoWinner(results) {
+  if (results.length < 2) return null;
+
+  const first = results[0];
+  const second = results[1];
+
+  if (first !== null && second === null) return first;
+  if (first === null && second !== null) return second;
+
+  if (first !== null && second !== null && first === second) {
+    return first;
+  }
+
+  if (results.length < 3) return null;
+
+  const third = results[2];
+
+  if (third !== null) return third;
+
+  if (first !== null) return first;
+  if (second !== null) return second;
+
+  return null;
 }
 
 function finishTrucoTrick(room) {
@@ -279,43 +320,82 @@ function finishTrucoTrick(room) {
   const max = Math.max(...ranked.map(x => x.strength));
   const winners = ranked.filter(x => x.strength === max);
 
-  let winningTeam = 0;
+  let winningTeam = null;
 
   if (winners.length === 1) {
-    winningTeam = teamOf(player(room, winners[0].playerId).seat);
-    room.trickWins[winningTeam]++;
-    room.message = `${winners[0].name} venceu a rodada.`;
+    const winningPlayer = player(room, winners[0].playerId);
+
+    if (winningPlayer) {
+      winningTeam = teamOf(winningPlayer.seat);
+      room.trickWins[winningTeam]++;
+      room.message = `${winners[0].name} venceu a rodada.`;
+    }
   } else {
-    room.trickWins.tie = (room.trickWins.tie || 0) + 1;
     room.message = "Empate na rodada.";
   }
 
+  room.trickResults.push(winningTeam);
   room.currentTrick = [];
   room.tableCards = [];
 
-  if (
-    room.trickWins[0] >= 2 ||
-    room.trickWins[1] >= 2 ||
-    (room.trickWins.tie || 0) >= 2
-  ) {
-    const winner = room.trickWins[0] >= room.trickWins[1] ? 0 : 1;
+  const handWinner = getTrucoWinner(room.trickResults);
 
+  if (handWinner !== null) {
     endTrucoHand(
       room,
-      winner,
-      `Dupla ${winner === 0 ? "A" : "B"} venceu a mão.`
+      handWinner,
+      `Dupla ${handWinner === 0 ? "A" : "B"} venceu a mão.`
     );
-
     return;
   }
 
-  room.turn = room.players[0].id;
+  if (room.trickResults.length >= 3) {
+    room.message = "A mão terminou empatada. Nenhuma dupla pontuou.";
+    room.started = false;
+    room.hands = {};
+    room.turn = null;
+    room.trucoLevel = 1;
+    room.trucoCaller = null;
+    room.pendingRaise = false;
+    return;
+  }
+
+  const lastWinner = winningTeam === null
+    ? null
+    : room.currentTrickWinner;
+
+  if (lastWinner !== null) {
+    const winningPlayer = room.players.find(
+      p => teamOf(p.seat) === lastWinner
+    );
+
+    if (winningPlayer) {
+      room.turn = winningPlayer.id;
+    }
+  } else {
+    room.turn = room.players[0].id;
+  }
+
   room.message += " Próxima rodada.";
+}
+
+function joinRoom(socket, room, name) {
+  room.players.push({
+    id: socket.id,
+    name: cleanName(name),
+    seat: room.players.length,
+    connected: true
+  });
+
+  socket.join(room.code);
+  socket.data.roomCode = room.code;
+
+  emitRoom(room);
 }
 
 io.on("connection", socket => {
 
-  socket.on("room:create", ({ name, mode }, cb) => {
+  socket.on("room:create", ({ name, mode } = {}, cb) => {
     if (!["classic", "truco"].includes(mode)) {
       return cb?.({ error: "Modo inválido." });
     }
@@ -337,11 +417,13 @@ io.on("connection", socket => {
       currentTrick: [],
       tableCards: [],
       trickWins: mode === "truco" ? [0, 0] : {},
+      trickResults: [],
       teamPoints: [0, 0],
       handNumber: 0,
       trucoLevel: 1,
       trucoCaller: null,
       pendingRaise: false,
+      raisePreviousLevel: 1,
       vira: null,
       message: "Aguardando jogadores."
     };
@@ -352,7 +434,7 @@ io.on("connection", socket => {
     cb?.({ code });
   });
 
-  socket.on("room:join", ({ code, name }, cb) => {
+  socket.on("room:join", ({ code, name } = {}, cb) => {
     const room = rooms.get(String(code || "").toUpperCase());
 
     if (!room) {
@@ -381,8 +463,8 @@ io.on("connection", socket => {
       return socket.emit(
         "notice",
         room.mode === "truco"
-          ? "O Truco precisa de 4 jogadores."
-          : "O Cartas Clássico precisa de 2 a 4 jogadores."
+          ? "O Truco precisa de 4 jogadores conectados."
+          : "O Cartas Clássico precisa de 2 a 4 jogadores conectados."
       );
     }
 
@@ -390,10 +472,16 @@ io.on("connection", socket => {
     emitRoom(room);
   });
 
-  socket.on("game:play", ({ cardId }) => {
+  socket.on("game:play", ({ cardId } = {}) => {
     const room = getRoom(socket);
 
-    if (!room || !room.started || room.turn !== socket.id) {
+    if (!room || !room.started) return;
+
+    if (room.pendingRaise) {
+      return socket.emit("notice", "Aguarde a resposta do pedido de Truco.");
+    }
+
+    if (room.turn !== socket.id) {
       return socket.emit("notice", "Não é sua vez.");
     }
 
@@ -403,7 +491,13 @@ io.on("connection", socket => {
 
     const index = hand.findIndex(c => c.id === cardId);
 
-    if (index < 0) return;
+    if (index < 0) {
+      return socket.emit("notice", "Essa carta não está na sua mão.");
+    }
+
+    const p = player(room, socket.id);
+
+    if (!p) return;
 
     const card = hand[index];
 
@@ -420,8 +514,6 @@ io.on("connection", socket => {
     }
 
     hand.splice(index, 1);
-
-    const p = player(room, socket.id);
 
     const played = {
       playerId: socket.id,
@@ -440,7 +532,8 @@ io.on("connection", socket => {
       if (room.currentTrick.length === room.players.length) {
         finishClassicTrick(room);
       } else {
-        room.turn = nextPlayer(room, socket.id).id;
+        const next = nextPlayer(room, socket.id);
+        if (next) room.turn = next.id;
       }
     } else {
       room.currentTrick.push(played);
@@ -449,7 +542,8 @@ io.on("connection", socket => {
       if (room.currentTrick.length === 4) {
         finishTrucoTrick(room);
       } else {
-        room.turn = nextPlayer(room, socket.id).id;
+        const next = nextPlayer(room, socket.id);
+        if (next) room.turn = next.id;
       }
     }
 
@@ -460,8 +554,24 @@ io.on("connection", socket => {
     const room = getRoom(socket);
 
     if (!room || room.mode !== "truco" || !room.started) return;
-    if (room.pendingRaise) return;
-    if (room.trucoLevel >= 12) return;
+
+    if (room.pendingRaise) {
+      return socket.emit("notice", "Já existe um pedido de Truco pendente.");
+    }
+
+    if (room.turn !== socket.id) {
+      return socket.emit("notice", "Só pode pedir Truco na sua vez.");
+    }
+
+    if (room.trucoLevel >= 12) {
+      return socket.emit("notice", "O Truco já está no valor máximo.");
+    }
+
+    const caller = player(room, socket.id);
+
+    if (!caller) return;
+
+    room.raisePreviousLevel = room.trucoLevel;
 
     room.trucoLevel = room.trucoLevel === 1 ? 3 :
       room.trucoLevel === 3 ? 6 :
@@ -470,12 +580,10 @@ io.on("connection", socket => {
     room.trucoCaller = socket.id;
     room.pendingRaise = true;
 
-    room.message = `${player(room, socket.id).name} pediu ${room.trucoLevel}!`;
+    room.message = `${caller.name} pediu ${room.trucoLevel}!`;
 
     room.players
-      .filter(p =>
-        teamOf(p.seat) !== teamOf(player(room, socket.id).seat)
-      )
+      .filter(p => teamOf(p.seat) !== teamOf(caller.seat))
       .forEach(p => {
         io.to(p.id).emit("truco:pending", {
           by: socket.id,
@@ -486,24 +594,38 @@ io.on("connection", socket => {
     emitRoom(room);
   });
 
-  socket.on("truco:respond", ({ accept }) => {
+  socket.on("truco:respond", ({ accept } = {}) => {
     const room = getRoom(socket);
 
-    if (!room || !room.pendingRaise) return;
+    if (!room || room.mode !== "truco" || !room.started) return;
+    if (!room.pendingRaise) return;
+
+    const caller = player(room, room.trucoCaller);
+    const responder = player(room, socket.id);
+
+    if (!caller || !responder) return;
+
+    if (teamOf(caller.seat) === teamOf(responder.seat)) {
+      return socket.emit(
+        "notice",
+        "Somente a dupla adversária pode responder ao pedido."
+      );
+    }
 
     if (accept) {
       room.pendingRaise = false;
       room.message = "Truco aceito!";
+      room.turn = room.trucoCaller;
       emitRoom(room);
     } else {
-      const callerTeam = teamOf(
-        player(room, room.trucoCaller).seat
-      );
+      const callerTeam = teamOf(caller.seat);
+      const previousLevel = room.raisePreviousLevel;
 
       endTrucoHand(
         room,
         1 - callerTeam,
-        "Truco recusado. A outra dupla levou os pontos da mão."
+        "Truco recusado. A outra dupla levou os pontos da mão.",
+        previousLevel
       );
 
       emitRoom(room);
@@ -518,7 +640,13 @@ io.on("connection", socket => {
     if (
       room.mode === "truco" &&
       room.teamPoints.some(x => x >= 12)
-    ) return;
+    ) {
+      return;
+    }
+
+    if (!canStart(room)) {
+      return socket.emit("notice", "Não há jogadores suficientes para iniciar.");
+    }
 
     deal(room);
     emitRoom(room);
@@ -529,31 +657,43 @@ io.on("connection", socket => {
 
     if (!room) return;
 
-    const p = player(room, socket.id);
+    const leavingPlayer = player(room, socket.id);
 
-    if (p) p.connected = false;
+    if (!leavingPlayer) return;
 
-    if (room.players.every(x => !x.connected)) {
+    room.players = room.players.filter(p => p.id !== socket.id);
+
+    delete room.hands[socket.id];
+
+    room.players.forEach((p, i) => {
+      p.seat = i;
+    });
+
+    if (room.players.length === 0) {
       rooms.delete(room.code);
-    } else {
-      emitRoom(room);
+      return;
     }
+
+    if (room.hostId === socket.id) {
+      room.hostId = room.players[0].id;
+    }
+
+    if (room.started) {
+      room.started = false;
+      room.turn = null;
+      room.hands = {};
+      room.currentTrick = [];
+      room.tableCards = [];
+      room.pendingRaise = false;
+      room.trucoCaller = null;
+      room.message = `${leavingPlayer.name} saiu. A partida foi encerrada.`;
+    } else {
+      room.message = `${leavingPlayer.name} saiu da sala.`;
+    }
+
+    emitRoom(room);
   });
 });
-
-function joinRoom(socket, room, name) {
-  room.players.push({
-    id: socket.id,
-    name: cleanName(name),
-    seat: room.players.length,
-    connected: true
-  });
-
-  socket.join(room.code);
-  socket.data.roomCode = room.code;
-
-  emitRoom(room);
-}
 
 const PORT = process.env.PORT || 3000;
 
