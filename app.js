@@ -1,4 +1,3 @@
-
 const socket = io();
 const $ = id => document.getElementById(id);
 
@@ -73,13 +72,22 @@ socket.on("room:update", data => {
       ? "TRUCO · 4 JOGADORES"
       : "CARTAS CLÁSSICO · 2 A 4 JOGADORES";
 
-  $("players").innerHTML = data.players.map(p =>
-    `<div class="player">${esc(p.name)}${
-      p.id === data.hostId ? " <small>ANFITRIÃO</small>" : ""
-    }${
-      !p.connected ? " <small>DESCONECTADO</small>" : ""
-    }</div>`
-  ).join("");
+  $("players").innerHTML = data.players.map(p => {
+    let extra = "";
+
+    if (data.mode === "truco" && p.partnerName) {
+      extra = ` <small>PARCEIRO: ${esc(p.partnerName)}</small>`;
+    }
+
+    return `
+      <div class="player">
+        ${esc(p.name)}
+        ${p.id === data.hostId ? " <small>ANFITRIÃO</small>" : ""}
+        ${!p.connected ? " <small>DESCONECTADO</small>" : ""}
+        ${extra}
+      </div>
+    `;
+  }).join("");
 
   $("start").classList.toggle(
     "hidden",
@@ -130,15 +138,21 @@ function renderGame() {
 
   const score = $("score");
 
+  score.classList.remove("hidden");
+
   if (room.mode === "truco") {
-    score.classList.remove("hidden");
     score.textContent =
       `DUPLA A ${room.teamPoints[0]} × ${room.teamPoints[1]} DUPLA B`;
+
+    const me = room.players.find(p => p.id === socket.id);
+
+    if (me?.partnerName) {
+      score.textContent += ` | SEU PARCEIRO: ${me.partnerName}`;
+    }
   } else {
-    score.classList.remove("hidden");
     score.textContent = room.players.map(p =>
       `${p.name}: ${room.trickWins?.[p.id] || 0}`
-    ).join("  |  ");
+    ).join("  |  ") + ` | CAVA: ${room.cavaCount}`;
   }
 
   $("vira").classList.toggle("hidden", room.mode !== "truco");
@@ -174,18 +188,52 @@ function renderGame() {
     );
   }
 
-  if (!room.started && socket.id === room.hostId) {
-    const gameFinished =
-      room.mode === "truco" &&
-      room.teamPoints.some(x => x >= 12);
+  // Compra obrigatória no Cartas Clássico.
+  if (
+    room.mode === "classic" &&
+    room.started &&
+    room.turn === socket.id &&
+    room.cavaCount > 0
+  ) {
+    const leadSuit = room.leadSuit;
 
-    if (!gameFinished) {
+    const hasRequiredSuit = leadSuit
+      ? hand.some(c => c.suit === leadSuit)
+      : hand.length > 0;
+
+    if (!hasRequiredSuit) {
       addButton(
         controls,
-        room.mode === "truco" ? "Nova mão" : "Nova partida",
+        "Comprar carta do CAVA",
+        () => socket.emit("classic:draw")
+      );
+    }
+  }
+
+  if (!room.started && socket.id === room.hostId) {
+    if (room.mode === "truco" && !room.matchFinished) {
+      addButton(
+        controls,
+        "Próxima mão",
         () => socket.emit("game:next")
       );
     }
+
+    if (room.matchFinished) {
+      addButton(
+        controls,
+        "Jogar novamente",
+        () => socket.emit("game:restart")
+      );
+    }
+  }
+
+  if (!room.started) {
+    addButton(
+      controls,
+      "Sair",
+      () => location.reload()
+    );
   }
 
   renderHand();
@@ -242,4 +290,4 @@ function esc(s) {
     '"': "&quot;",
     "'": "&#39;"
   }[c]));
-}
+  }
